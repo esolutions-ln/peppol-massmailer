@@ -58,6 +58,23 @@ public class BrevoWebhookController {
         }
     }
 
+    @GetMapping(value = "/transactional", produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Verify Brevo transactional webhook endpoint status",
+            description = "Health check / ping endpoint for Brevo transactional webhook. " +
+                    "Returns 200 OK to confirm the webhook URL is reachable and listening.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Webhook endpoint is active",
+                    content = @Content(mediaType = "application/json",
+                            examples = @ExampleObject(value = "{\"status\": \"ok\", \"service\": \"brevo-transactional-webhook\", \"configured\": true}")))
+    })
+    public ResponseEntity<Map<String, Object>> ping() {
+        return ResponseEntity.ok(Map.of(
+                "status", "ok",
+                "service", "brevo-transactional-webhook",
+                "configured", expectedToken != null
+        ));
+    }
+
     @PostMapping(value = "/transactional", produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(summary = "Receive Brevo transactional delivery events",
             security = @SecurityRequirement(name = "BrevoWebhookToken"),
