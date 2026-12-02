@@ -56,7 +56,7 @@ Docs: https://developers.brevo.com/reference/sendtransacemail
   - non-2xx → `BrevoApiException`; only 429/5xx are retryable
 - Two entry points — always send through one of them, never `JavaMailSender` directly:
   - `service/SmtpSendService` — invoice emails (PDF attachment, CC contacts,
-    org-specific sender). `@Retryable` on transient failures.
+    org-specific sender). Retries transient failures via a programmatic `RetryTemplate` (3 attempts) — not `@Retryable`, which `sendWithFallback`'s self-call would bypass.
   - `service/SystemMailSender` — platform mail (admin invites, password resets,
     PEPPOL invitations, platform billing invoices) from `MAIL_FROM`/`MAIL_FROM_NAME`.
 
