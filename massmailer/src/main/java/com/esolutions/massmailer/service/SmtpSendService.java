@@ -16,8 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
-import org.springframework.retry.annotation.Backoff;
-import org.springframework.retry.annotation.Retryable;
+import org.springframework.retry.support.RetryTemplate;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -36,7 +35,9 @@ import java.util.concurrent.Semaphore;
  * Common responsibilities for both transports:
  *  - Per-org "From" resolution via {@link BrevoSenderResolver}
  *  - Rate-limited via Semaphore to avoid provider throttling
- *  - Retried on transient failures via {@code @Retryable}
+ *  - Retried on MessagingException via a programmatic {@link RetryTemplate} (3 attempts,
+ *    2s exponential backoff). Not {@code @Retryable}: that is proxy-based and is silently
+ *    skipped when {@code sendWithFallback} calls {@code send} on {@code this}.
  */
 @Service
 public class SmtpSendService {
@@ -49,6 +50,11 @@ public class SmtpSendService {
     private final BrevoSenderResolver senderResolver;
     private final BrevoEmailClient brevo; // null when massmailer.brevo.enabled=false
     private final ContactService contactService;
+    private RetryTemplate retryTemplate = RetryTemplate.builder()
+            .maxAttempts(3)
+            .exponentialBackoff(2000, 2.0, 30_000)
+            .retryOn(MessagingException.class)
+            .build();
 
     public SmtpSendService(JavaMailSender mailSender,
                            MailerProperties props,
@@ -64,6 +70,11 @@ public class SmtpSendService {
         this.contactService = contactService;
     }
 
+    /** Test hook: swap the retry policy (e.g. zero backoff). */
+    void setRetryTemplate(RetryTemplate retryTemplate) {
+        this.retryTemplate = retryTemplate;
+    }
+
     private boolean brevoEnabled() {
         return brevo != null && props.brevo() != null && props.brevo().enabled();
     }
@@ -72,11 +83,6 @@ public class SmtpSendService {
      * Send with no customer-lookup hints. From-address is resolved from the
      * authenticated org (if any), else falls back to MailerProperties defaults.
      */
-    @Retryable(
-            retryFor = MessagingException.class,
-            maxAttempts = 3,
-            backoff = @Backoff(delay = 2000, multiplier = 2.0)
-    )
     public DeliveryResult send(String toEmail, String toName, String subject,
                                 String htmlBody, String invoiceNumber,
                                 ResolvedAttachment attachment) throws MessagingException {
@@ -91,11 +97,6 @@ public class SmtpSendService {
      * @param customerAccountNumber buyer's account number / erpCustomerId; nullable
      * @param customerTinNumber     buyer's TIN; nullable (used if accountNumber misses)
      */
-    @Retryable(
-            retryFor = MessagingException.class,
-            maxAttempts = 3,
-            backoff = @Backoff(delay = 2000, multiplier = 2.0)
-    )
     public DeliveryResult send(String toEmail, String toName, String subject,
                                 String htmlBody, String invoiceNumber,
                                 ResolvedAttachment attachment,
@@ -112,17 +113,22 @@ public class SmtpSendService {
      *
      * @param organizationId owning org; nullable (falls back to auth / customer lookup)
      */
-    @Retryable(
-            retryFor = MessagingException.class,
-            maxAttempts = 3,
-            backoff = @Backoff(delay = 2000, multiplier = 2.0)
-    )
     public DeliveryResult send(String toEmail, String toName, String subject,
                                 String htmlBody, String invoiceNumber,
                                 ResolvedAttachment attachment,
                                 UUID organizationId,
                                 String customerAccountNumber,
                                 String customerTinNumber) throws MessagingException {
+        return retryTemplate.execute(ctx -> sendOnce(toEmail, toName, subject, htmlBody, invoiceNumber,
+                attachment, organizationId, customerAccountNumber, customerTinNumber));
+    }
+
+    private DeliveryResult sendOnce(String toEmail, String toName, String subject,
+                                    String htmlBody, String invoiceNumber,
+                                    ResolvedAttachment attachment,
+                                    UUID organizationId,
+                                    String customerAccountNumber,
+                                    String customerTinNumber) throws MessagingException {
         Sender from = senderResolver.resolve(organizationId, customerAccountNumber, customerTinNumber);
         try {
             rateLimiter.acquire();
